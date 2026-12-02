@@ -4,7 +4,7 @@
  * Los datos viven en la hoja de Google; esta app guarda una copia local para
  * abrir al instante y se sincroniza con la API de Apps Script en segundo plano. */
 
-const APP_VERSION = '1.14.0';
+const APP_VERSION = '1.15.0';
 
 const K = {
   url: 'bur_api',
@@ -60,6 +60,8 @@ const S = {
   cierre: null,
   cierreFecha: '',
   cierreReal: null,
+  movFiltro: 'todos',
+  movQ: '',
 };
 
 // -----------------------------------------------------------------------------
@@ -292,8 +294,14 @@ function cerrarSesionLocal() {
   ls.del(K.token);
   ls.del(K.cache);
   ls.del(K.fin);
+  ls.del(K.cola);
+  ls.del(K.draft);
   S.fin = null;
   S.data = null;
+  S.cola = [];
+  S.draft = borradorVacio();
+  S.movFiltro = 'todos';
+  S.movQ = '';
   S.pin = '';
   cerrarHoja();
 }
@@ -456,7 +464,7 @@ function viewHoy() {
     const c = d.caja;
     html += `<div class="kpis">
       <div class="kpi wide"><div class="label">Cobrado hoy</div><div class="value">${usd(c.cobradoUsd)}</div>
-        <div class="hint">${bs(c.pagoMovilBs)} pago móvil · ${usd(c.efectivoUsd)} efectivo · ${c.cobros} cobro(s)${c.egresosUsd ? ' · gastos ' + usd(c.egresosUsd) : ''}</div></div>
+        <div class="hint">${bs(c.pagoMovilBs)} pago móvil · ${usd(c.efectivoUsd)} efectivo · ${c.cobros} cobro(s)${c.otrosIngresosUsd ? ' · otros ingresos ' + usd(c.otrosIngresosUsd) : ''}${c.egresosUsd ? ' · gastos ' + usd(c.egresosUsd) : ''}</div></div>
       <div class="kpi"><div class="label">Órdenes hoy</div><div class="value">${c.ordenesHoy}</div></div>
       <div class="kpi" data-act="nav" data-v="cobranza" role="button" style="cursor:pointer"><div class="label">Por cobrar ›</div><div class="value">${usd(porCobrar)}</div><div class="hint">${pendientes.length} cotización(es)</div></div>
     </div>`;
@@ -813,9 +821,12 @@ function viewMas() {
     <div class="card"><div class="name">${esc(u.nombre)}</div><div class="meta">${esc(u.rol)} · ${esc(nombreDispositivo())}</div></div>
 
     <h2 class="section">Tasa BCV</h2>
-    <div class="card"><div class="card-row"><div><div class="amount" style="text-align:left">${t.tasa ? bs(t.tasa) : '—'}</div>
+    <div class="card"><div class="card-row"><div><div class="amount" style="text-align:left">${t.tasa ? bs(t.tasa) : '—'}${t.manual ? ' <span class="badge warn">Manual hoy</span>' : ''}</div>
       <div class="meta">${esc(t.fuente || t.error || '')}${t.consultado ? ' · ' + hace(t.consultado) : ''}</div></div>
-      <button type="button" class="btn small" data-act="actualizarTasa">Actualizar</button></div></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
+        <button type="button" class="btn small" data-act="actualizarTasa">Actualizar</button>
+        ${esDueno() ? '<button type="button" class="btn small" data-act="hojaTasaManual">Manual</button>' : ''}
+      </div></div></div>
 
     <h2 class="section">Velocidad de la conexión</h2>
     <div class="card">${velocidadHTML()}</div>
@@ -1141,6 +1152,43 @@ const ACT = {
       if (S.data.tasa.error) toast(S.data.tasa.error, true); else toast('Tasa actualizada');
     });
   },
+  hojaTasaManual() {
+    const t = (S.data && S.data.tasa) || {};
+    const actual = t.tasa ? String(Math.round(Number(t.tasa) * 10000) / 10000).replace('.', ',') : '';
+    abrirHoja(`<h3>Tasa BCV manual</h3>
+      <div class="sub">Úsela si la consulta automática falla o tiene retraso respecto al BCV oficial.</div>
+      <label class="field">Tasa BCV (Bs por dólar)<input class="input" id="tm-valor" inputmode="decimal" value="${esc(actual)}" placeholder="Ej. 812,35"></label>
+      <label class="field" style="display:flex;align-items:center;gap:10px;font-size:15px;color:var(--text)">
+        <input type="checkbox" id="tm-hoy" checked style="width:22px;height:22px"> Usar esta tasa hoy (mañana vuelve sola a automática)</label>
+      <p class="note">Si desmarca la casilla, se guarda solo como respaldo por si fallan las dos APIs.</p>
+      <div class="actions">
+        <button type="button" class="btn primary block" data-act="guardarTasaManual">Guardar tasa</button>
+        ${t.manual ? '<button type="button" class="btn block" data-act="tasaAutomatica">Volver a tasa automática ahora</button>' : ''}
+        <button type="button" class="btn ghost block" data-act="cerrarHoja">Cancelar</button>
+      </div>`);
+    setTimeout(() => { const el = document.getElementById('tm-valor'); if (el) el.focus(); }, 50);
+  },
+  async guardarTasaManual(el) {
+    const val = parseNum(document.getElementById('tm-valor').value);
+    if (!(val > 0)) { toast('Escriba una tasa válida mayor que cero.', true); return; }
+    const usarHoy = document.getElementById('tm-hoy').checked;
+    await conEspera(el, async () => {
+      S.data.tasa = await api('guardarTasaManual', { tasa: val, soloRespaldo: !usarHoy });
+      guardarCache();
+      cerrarHoja();
+      render();
+      toast(usarHoy ? 'Tasa manual fijada para hoy ✓' : 'Tasa de respaldo guardada ✓');
+    });
+  },
+  async tasaAutomatica(el) {
+    await conEspera(el, async () => {
+      S.data.tasa = await api('guardarTasaManual', { automatica: true });
+      guardarCache();
+      cerrarHoja();
+      render();
+      if (S.data.tasa.error) toast(S.data.tasa.error, true); else toast('Tasa automática reactivada ✓');
+    });
+  },
   appAnterior() {
     const url = prompt('Pegue el enlace de la app anterior (la de Apps Script):', ls.get(K.oldUrl) || '');
     if (url === null) return;
@@ -1337,6 +1385,47 @@ function fechaDia(clave) {
   return fechaCorta(clave + 'T12:00:00');
 }
 
+function movimientosFiltrados(f) {
+  const lista = (f && f.movimientos) || [];
+  const nombresEmp = ((f && f.empleados) || []).map((e) => norm(e.Nombre));
+  const tokens = norm(S.movQ).split(/\s+/).filter(Boolean);
+  return lista.filter((x) => {
+    const tipo = String(x.Tipo || '').toUpperCase();
+    if (S.movFiltro === 'cobros' && tipo !== 'INGRESO' && tipo !== 'COBRO_CXC') return false;
+    if (S.movFiltro === 'gastos' && tipo !== 'EGRESO' && tipo !== 'RETIRO_SOCIO') return false;
+    if (S.movFiltro === 'empleados') {
+      const esEmp = x.Categoria === 'Pago empleado' ||
+        (x.Persona && nombresEmp.includes(norm(x.Persona))) ||
+        String(x.Referencia || '').indexOf('DESC-') === 0 ||
+        String(x.Referencia || '').indexOf('SEMANA-') === 0 ||
+        String(x.Referencia || '').indexOf('ADELANTO') === 0;
+      if (!esEmp) return false;
+    }
+    if (tokens.length) {
+      const hay = norm([x.Categoria, x.Persona, x.Medio, x.Referencia, x.Notas, x.Fecha, x.Moneda].join(' '));
+      if (!tokens.every((t) => hay.includes(t))) return false;
+    }
+    return true;
+  });
+}
+
+function listaMovimientosHTML(f) {
+  const filtrados = movimientosFiltrados(f);
+  if (!filtrados.length) {
+    return `<div class="empty">${(f.movimientos || []).length ? 'Ningún movimiento coincide con el filtro.' : 'Sin movimientos en este mes.'}</div>`;
+  }
+  return filtrados.map((x) => {
+    const entra = x.EquivalenteUSD > 0 || (x.Tipo === 'AJUSTE_SALDO' && x.EquivalenteUSD >= 0);
+    const signo = x.Tipo === 'AJUSTE_PRESTAMO' ? '±' : (entra ? '+' : '−');
+    const principal = x.Moneda === 'VES' ? bs(x.Monto) : usd(x.Monto);
+    return `<button type="button" class="list-item" data-act="hojaMovimiento" data-id="${x.ID}">
+      <div><div style="font-weight:600">${esc(x.Categoria)}${x.Persona ? ' · ' + esc(x.Persona) : ''}</div>
+      <div class="meta">${fechaDia(x.Fecha)} · ${esc(x.Medio)}</div></div>
+      <div class="amount" style="font-size:15px;color:var(${signo === '+' ? '--ok' : '--text'})">${signo} ${principal}
+      ${x.Moneda === 'VES' && x.EquivalenteUSD ? `<small>≈ ${usd(Math.abs(x.EquivalenteUSD))}</small>` : ''}</div></button>`;
+  }).join('');
+}
+
 function viewDinero() {
   const f = S.fin;
   let html = topbar('Dinero') + '<main class="screen">';
@@ -1408,17 +1497,12 @@ function viewDinero() {
       (f.historial.some((h) => h.gastos !== 'completo') ? '<p class="note">* gastos incompletos (antes del corte)</p>' : '');
   }
 
-  html += `<h2 class="section">Movimientos${f.corte ? ' desde el corte' : ''}</h2>`;
-  html += f.movimientos.length ? f.movimientos.map((x) => {
-    const entra = x.EquivalenteUSD > 0 || (x.Tipo === 'AJUSTE_SALDO' && x.EquivalenteUSD >= 0);
-    const signo = x.Tipo === 'AJUSTE_PRESTAMO' ? '±' : (entra ? '+' : '−');
-    const principal = x.Moneda === 'VES' ? bs(x.Monto) : usd(x.Monto);
-    return `<button type="button" class="list-item" data-act="hojaMovimiento" data-id="${x.ID}">
-      <div><div style="font-weight:600">${esc(x.Categoria)}${x.Persona ? ' · ' + esc(x.Persona) : ''}</div>
-      <div class="meta">${fechaDia(x.Fecha)} · ${esc(x.Medio)}</div></div>
-      <div class="amount" style="font-size:15px;color:var(${signo === '+' ? '--ok' : '--text'})">${signo} ${principal}
-      ${x.Moneda === 'VES' && x.EquivalenteUSD ? `<small>≈ ${usd(Math.abs(x.EquivalenteUSD))}</small>` : ''}</div></button>`;
-  }).join('') : '<div class="empty">Sin movimientos todavía.</div>';
+  const filtradosN = movimientosFiltrados(f).length;
+  const filtrosMov = [['todos', 'Todos'], ['cobros', 'Cobros'], ['gastos', 'Gastos'], ['empleados', 'Empleados']];
+  html += `<h2 class="section">Movimientos de ${esc(m.texto)} <span class="count" id="mov-count">${filtradosN}</span></h2>
+    <div class="pills">${filtrosMov.map(([k, lbl]) => `<button type="button" class="pill ${S.movFiltro === k ? 'on' : ''}" data-act="movFiltro" data-v="${k}">${lbl}</button>`).join('')}</div>
+    <input class="input" type="search" data-in="movQ" value="${esc(S.movQ)}" placeholder="Buscar persona, categoría, nota o ref…" autocomplete="off" style="margin-bottom:10px">
+    <div id="lista-movs">${listaMovimientosHTML(f)}</div>`;
 
   return html + '</main>';
 }
@@ -1466,6 +1550,11 @@ function comisionAplica() {
   const f = S.form;
   if (f.hoja === 'cambio') return f.direccion === 'compra';
   if (f.moneda !== 'VES') return false;
+  if (f.hoja === 'movimiento') {
+    return f.moneda !== f.monedaOriginal &&
+      ['EGRESO', 'RETIRO_SOCIO', 'PRESTAMO_ENTREGADO'].includes(f.tipo) &&
+      f.categoria !== 'Comisión bancaria';
+  }
   if (f.hoja === 'socio') return f.modo === 'prestar';
   if (f.hoja === 'gasto') return f.categoria !== 'Comisión bancaria';
   return f.hoja === 'adelanto' || f.hoja === 'pagar' || (f.hoja === 'deuda' && f.modo === 'prestar');
@@ -1479,7 +1568,7 @@ function pctComision() {
 function bsSalientes() {
   const f = S.form;
   const t = fNum('tasa');
-  if (f.hoja === 'gasto' || f.hoja === 'socio') return fNum('monto') || 0;
+  if (f.hoja === 'gasto' || f.hoja === 'socio' || f.hoja === 'movimiento') return fNum('monto') || 0;
   if (fNum('montoBs') > 0) return fNum('montoBs');
   if (!(t > 0)) return 0;
   if (f.hoja === 'pagar') return Math.max(0, netoSemana()) * t;
@@ -1570,6 +1659,7 @@ const HOJAS_FORM = {
       ${f.persona !== '' || f.categoria === 'Pago empleado' ? campo('Persona', 'persona', 'autocomplete="off"') : ''}
       ${fechaTasaHTML()}
       ${campo('Nota', 'notas', 'autocomplete="off"')}
+      ${comisionHTML()}
       ${botonesForm('Guardar cambios')}`;
   },
   corte(f) {
@@ -1677,6 +1767,7 @@ function hojaMovimiento(id) {
   const filas = [
     ['Fecha', fechaDia(x.Fecha)],
     ['Monto', x.Moneda === 'VES' ? bs(x.Monto) : usd(x.Monto)],
+    ['Tasa BCV', x.Moneda === 'VES' && x.Tasa ? bs(x.Tasa) : ''],
     ['En dólares', usd(x.EquivalenteUSD)],
     ['Medio', x.Medio],
     ['Persona', x.Persona],
@@ -1731,6 +1822,7 @@ function datosForm() {
     return ['editarMovimiento', {
       id: f.movId, monto: fNum('monto'), fecha: f.fecha, tasa, notas: f.notas, mes: S.finMes,
       moneda: f.moneda, categoria: f.categoria, persona: f.persona,
+      comision: comisionAplica() && f.comision !== false,
     }];
   }
   if (f.hoja === 'corte') {
@@ -1762,6 +1854,7 @@ function datosForm() {
 
 Object.assign(ACT, {
   reintentarFin() { S.finError = ''; render(); cargarFinanzas(); },
+  movFiltro(el) { S.movFiltro = el.dataset.v; render(); },
   mesCambio(el) {
     const [y, m] = S.finMes.split('-').map(Number);
     const d = new Date(y, m - 1 + Number(el.dataset.d), 1);
@@ -1885,6 +1978,13 @@ INP.f = function (el) {
   S.form[el.dataset.k] = el.value;
   const eq = document.getElementById('form-eq');
   if (eq) eq.innerHTML = eqFormHTML();
+};
+INP.movQ = function (el) {
+  S.movQ = el.value;
+  const list = document.getElementById('lista-movs');
+  const cnt = document.getElementById('mov-count');
+  if (list && S.fin) list.innerHTML = listaMovimientosHTML(S.fin);
+  if (cnt && S.fin) cnt.textContent = String(movimientosFiltrados(S.fin).length);
 };
 
 CH.fFecha = async function (el) {
@@ -2562,7 +2662,7 @@ function aplicarOptimista(it) {
       o.AbonadoUSD = r2((o.AbonadoUSD || 0) + e.eq);
       o.SaldoUSD = r2(o.TotalUSD - o.AbonadoUSD);
     }
-    if (S.data.caja) {
+    if (S.data.caja && (!it.datos || !it.datos.Fecha || it.datos.Fecha === hoyISO())) {
       const c = S.data.caja;
       c.cobros++;
       c.cobradoUsd = r2(c.cobradoUsd + e.eq);
@@ -2572,11 +2672,16 @@ function aplicarOptimista(it) {
   }
   if (it.accion === 'gasto' && S.fin) {
     if (S.fin.movimientos.some((m) => m.ID === e.mov.ID)) return;
-    S.fin.movimientos.unshift(Object.assign({}, e.mov));
-    const s = S.fin.saldos;
-    if (e.mov.Moneda === 'VES') s.bancoBs = r2(s.bancoBs - e.bsTotal);
-    else s.efectivoUsd = r2(s.efectivoUsd - e.mov.Monto);
-    s.totalUsd = r2(s.totalUsd - e.eqTotal);
+    if (S.fin.mes.clave === e.mov.Fecha.slice(0, 7)) {
+      S.fin.movimientos.unshift(Object.assign({}, e.mov));
+    }
+    const afectaSaldo = !S.fin.corte || !e.mov.Fecha || e.mov.Fecha >= S.fin.corte.fecha;
+    if (afectaSaldo) {
+      const s = S.fin.saldos;
+      if (e.mov.Moneda === 'VES') s.bancoBs = r2(s.bancoBs - e.bsTotal);
+      else s.efectivoUsd = r2(s.efectivoUsd - e.mov.Monto);
+      s.totalUsd = r2(s.totalUsd - e.eqTotal);
+    }
     if (S.fin.mes.clave === e.mov.Fecha.slice(0, 7) && e.mov.Tipo === 'EGRESO') {
       S.fin.mes.gastosUsd = r2(S.fin.mes.gastosUsd + e.eqTotal);
       S.fin.mes.gananciaUsd = r2(S.fin.mes.gananciaUsd - e.eqTotal);
@@ -3235,7 +3340,18 @@ function textoAvisoVarios(cliente, items, tasa) {
       ' — Cotización ' + it.r.numero + '\n' + lineas.join('\n') + '\nSubtotal: $' + it.r.totalUsd.toFixed(2);
   });
   const fid = cfgCrecer();
-  const lleva = fid && fid.fidelidadCada ? Math.min(progresoCliente(cliente.ID) + items.length, fid.fidelidadCada) : 0;
+  const usoPremio = items.some((it) => /lavado gratis por fidelidad/i.test(it.orden.Notas || ''));
+  const pagados = items.filter((it) => it.r.totalUsd > 0 && !it.r.esCortesia).length;
+  let lineaFid = '';
+  if (fid && fid.fidelidadCada) {
+    if (usoPremio) {
+      lineaFid = '🎁 Se aplicó su lavado gratis por fidelidad. ¡Gracias por preferirnos!\n\n';
+    } else if (pagados > 0) {
+      const lleva = Math.min(progresoCliente(cliente.ID) + pagados, fid.fidelidadCada);
+      lineaFid = '⭐ Programa de fidelidad: con estos servicios lleva ' + lleva + ' de ' + fid.fidelidadCada +
+        '. ¡Al completar ' + fid.fidelidadCada + ', su siguiente lavado es gratis!\n\n';
+    }
+  }
   return '¡Hola, Sr(a). ' + String(cliente.Nombre).trim() + '!\n' +
     'Le informamos que sus ' + items.length + ' vehículos ya están listos y relucientes.\n\n' +
     bloques.join('\n\n') + '\n\n' +
@@ -3244,7 +3360,7 @@ function textoAvisoVarios(cliente, items, tasa) {
         '💳 Datos para Pago Móvil:\n* Banco: ' + cfg.Banco + '\n* Teléfono: ' + cfg.Telefono_Pago_Movil + '\n* RIF/Cédula: ' + cfg.Cedula_RIF + '\n\n' +
         'Nota: De realizar el pago en un día distinto a hoy, el monto en bolívares se actualizará según la tasa BCV vigente.\n\n'
       : 'Estos servicios han sido realizados como cortesía.\n\n') +
-    (lleva ? '⭐ Programa de fidelidad: con estos servicios lleva ' + lleva + ' de ' + fid.fidelidadCada + '. ¡Al completar ' + fid.fidelidadCada + ', su siguiente lavado es gratis!\n\n' : '') +
+    lineaFid +
     '¡Agradecemos mucho su confianza! Lo esperamos en Autolavado Burbujas.';
 }
 
