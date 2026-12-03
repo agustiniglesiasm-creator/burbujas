@@ -4,7 +4,7 @@
  * Los datos viven en la hoja de Google; esta app guarda una copia local para
  * abrir al instante y se sincroniza con la API de Apps Script en segundo plano. */
 
-const APP_VERSION = '1.16.0';
+const APP_VERSION = '1.16.1';
 
 const K = {
   url: 'bur_api',
@@ -50,6 +50,9 @@ const S = {
   crecerTab: 'inactivos',
   inactDias: 0,
   inactFiltro: '',
+  inactSeg: 'todos',
+  inactMsgFrec: null,
+  inactMsgUna: null,
   promoAud: '',
   promoMsg: null,
   cfgEdit: null,
@@ -2421,14 +2424,30 @@ function textoPromoCorta() {
     : '';
 }
 
+function mensajeInvitacionFrecPorDefecto() {
+  const promo = textoPromoCorta();
+  return 'Hola, Sr(a). {nombre}. Le saludamos de Autolavado Burbujas. Hace unos días no lo vemos por aquí y queremos invitarlo de nuevo.' +
+    (promo ? ' Le recordamos que ' + promo + '.' : '') +
+    ' Cuando guste, lo esperamos.';
+}
+
+function mensajeInvitacionUnaPorDefecto() {
+  const promo = textoPromoCorta();
+  return 'Hola, Sr(a). {nombre}. Le saludamos de Autolavado Burbujas. Gracias por habernos visitado. Queremos invitarlo a volver' +
+    (promo ? ': ' + promo + '.' : '.') +
+    ' Lo esperamos cuando guste.';
+}
+
 function mensajeInvitacion(c) {
   const cfg = cfgCrecer();
-  const promo = textoPromoCorta();
-  return '¡Hola, Sr(a). ' + String(c.Nombre).trim() + '! Le saludamos de Autolavado Burbujas. 🫧\n' +
-    'Hace tiempo no lo vemos por aquí y nos encantaría consentir su vehículo de nuevo.' +
-    (promo ? '\n\nLe recordamos que ' + promo + '.' : '') +
-    (cfg && cfg.fidelidadCada && c.fidelidad ? '\n\n⭐ Ya lleva ' + c.fidelidad + ' de ' + cfg.fidelidadCada + ' lavados en nuestro programa de fidelidad.' : '') +
-    '\n\n¡Lo esperamos!';
+  const base = c.visitas === 1
+    ? (S.inactMsgUna != null ? S.inactMsgUna : mensajeInvitacionUnaPorDefecto())
+    : (S.inactMsgFrec != null ? S.inactMsgFrec : mensajeInvitacionFrecPorDefecto());
+  let txt = base.replace(/\{nombre\}/g, String(c.Nombre).trim());
+  if (cfg && cfg.fidelidadCada && c.fidelidad > 0) {
+    txt += ' Ya lleva ' + c.fidelidad + ' de ' + cfg.fidelidadCada + ' visitas en nuestro programa de fidelidad.';
+  }
+  return txt;
 }
 
 function mensajePremio(c) {
@@ -2486,31 +2505,99 @@ function viewCrecer() {
   return html + (tabs[S.crecerTab] || tabInactivos)() + '</main>';
 }
 
-function tabInactivos() {
+const LOTE_DIARIO_WA = 15;
+
+function datosInactivos() {
   const cfg = S.crecer.config;
   const dias = S.inactDias || cfg.inactivoDias;
-  const todos = S.crecer.clientes
+  const sinContactoReciente = (c) => !c.ultimoContacto || diasDesde(c.ultimoContacto) >= 15;
+  const filtrarContacto = (arr) => (S.inactFiltro === 'todos' ? arr : arr.filter(sinContactoReciente));
+
+  const baseInact = S.crecer.clientes
     .filter((c) => c.diasSinVenir !== null && c.diasSinVenir >= dias)
     .sort((a, b) => (b.visitas - a.visitas) || (b.totalUsd - a.totalUsd));
-  const porInvitar = todos.filter((c) => !c.ultimoContacto || diasDesde(c.ultimoContacto) >= 15);
-  const lista = S.inactFiltro === 'todos' ? todos : porInvitar;
+  const baseRec1 = S.crecer.clientes
+    .filter((c) => c.visitas === 1 && c.diasSinVenir !== null && c.diasSinVenir < dias)
+    .sort((a, b) => b.diasSinVenir - a.diasSinVenir);
 
-  let html = `<p class="note">Clientes que no vienen hace un tiempo, empezando por los más fieles. Invítalos con un toque.</p>
-    <div class="pills">${[30, 45, 60, 90].map((d) => `<button type="button" class="pill ${dias === d ? 'on' : ''}" data-act="inactDias" data-v="${d}">+${d} días</button>`).join('')}</div>
-    <div class="pills">
-      <button type="button" class="pill ${S.inactFiltro !== 'todos' ? 'on' : ''}" data-act="inactFiltro" data-v="invitar">Por invitar (${porInvitar.length})</button>
-      <button type="button" class="pill ${S.inactFiltro === 'todos' ? 'on' : ''}" data-act="inactFiltro" data-v="todos">Todos (${todos.length})</button>
-    </div>
-    <p class="note">"Por invitar" oculta a quienes contactaste en los últimos 15 días.</p>`;
+  const inact = filtrarContacto(baseInact);
+  const frec = inact.filter((c) => c.visitas >= 2);
+  const una = inact.filter((c) => c.visitas === 1);
+  const rec1 = filtrarContacto(baseRec1);
 
-  if (!lista.length) return html + `<div class="empty">Nadie por invitar con más de ${dias} días sin venir. 🎉</div>`;
+  const lista = S.inactSeg === 'frecuentes' ? frec
+    : S.inactSeg === 'una' ? una
+    : S.inactSeg === 'reciente1' ? rec1
+    : inact;
 
-  return html + lista.map((c) => `<article class="card">
+  const enviadosHoy = S.crecer.clientes.filter((c) =>
+    c.motivoContacto === 'inactivo' && c.ultimoContacto && diasDesde(c.ultimoContacto) === 0
+  ).length;
+
+  return { cfg, dias, baseInact, inact, frec, una, rec1, lista, enviadosHoy };
+}
+
+function listaInactivosHTML() {
+  const { dias, lista } = datosInactivos();
+  if (!lista.length) {
+    return `<div class="empty">${S.inactSeg === 'reciente1'
+      ? 'No hay clientes recientes de 1 sola visita por invitar.'
+      : 'Nadie por invitar en este grupo (+' + dias + ' días). 🎉'}</div>`;
+  }
+  return lista.map((c) => `<article class="card">
     <div class="card-row"><div><div class="name">${esc(c.Nombre)}</div>
       <div class="meta">Última visita ${hace(c.ultimaVisita)} · ${c.visitas} visita(s) · ${usd(c.totalUsd)}</div>
-      <div class="pills" style="margin-top:6px">${contactadoHace(c)}</div></div></div>
+      <div class="pills" style="margin-top:6px"><span class="badge">${c.visitas === 1 ? '1 visita' : 'Frecuente'}</span>${contactadoHace(c)}</div></div></div>
     <div class="actions">${botonWa(c, mensajeInvitacion(c), 'inactivo', 'Invitar por WhatsApp')}</div>
   </article>`).join('');
+}
+
+function tabInactivos() {
+  const { cfg, dias, baseInact, inact, frec, una, rec1, enviadosHoy } = datosInactivos();
+  const sinPromo = !(cfg.promoDias.length && cfg.promoPct > 0);
+  const editaUna = S.inactSeg === 'una' || S.inactSeg === 'reciente1';
+  const msgActual = editaUna
+    ? (S.inactMsgUna != null ? S.inactMsgUna : mensajeInvitacionUnaPorDefecto())
+    : (S.inactMsgFrec != null ? S.inactMsgFrec : mensajeInvitacionFrecPorDefecto());
+
+  let html = '';
+  if (sinPromo && esDueno()) {
+    html += `<div class="card mt" style="border-color:var(--brand)"><div class="card-row"><div>
+      <div class="name">Promoción apagada</div>
+      <div class="meta">Active miércoles y jueves (10 %) para incluirla en las invitaciones.</div></div>
+      <button type="button" class="btn primary small" data-act="configCrecerPromo">Activar Mié y Jue</button></div></div>`;
+  }
+
+  html += `<div class="card mt"><div class="card-row"><div>
+      <div class="name">Tanda de hoy: ${enviadosHoy} de ${LOTE_DIARIO_WA}</div>
+      <div class="meta">${enviadosHoy >= LOTE_DIARIO_WA ? 'Ya completó la tanda sugerida de hoy. Continúe mañana.' : 'Envíe hasta 15 por día para cuidar su WhatsApp.'}</div></div>
+      <span class="badge ${enviadosHoy >= LOTE_DIARIO_WA ? 'ok' : ''}">${Math.min(100, Math.round((enviadosHoy / LOTE_DIARIO_WA) * 100))} %</span></div></div>`;
+
+  if (S.inactSeg !== 'reciente1') {
+    html += `<div class="pills">${[30, 45, 60, 90].map((d) => `<button type="button" class="pill ${dias === d ? 'on' : ''}" data-act="inactDias" data-v="${d}">+${d} días</button>`).join('')}</div>`;
+  }
+
+  html += `<div class="pills">
+      <button type="button" class="pill ${S.inactSeg === 'todos' ? 'on' : ''}" data-act="inactSeg" data-v="todos">Todos (${inact.length})</button>
+      <button type="button" class="pill ${S.inactSeg === 'frecuentes' ? 'on' : ''}" data-act="inactSeg" data-v="frecuentes">Frecuentes (${frec.length})</button>
+      <button type="button" class="pill ${S.inactSeg === 'una' ? 'on' : ''}" data-act="inactSeg" data-v="una">1 visita (${una.length})</button>
+      <button type="button" class="pill ${S.inactSeg === 'reciente1' ? 'on' : ''}" data-act="inactSeg" data-v="reciente1">1 visita reciente (${rec1.length})</button>
+    </div>
+    <div class="pills">
+      <button type="button" class="pill ${S.inactFiltro !== 'todos' ? 'on' : ''}" data-act="inactFiltro" data-v="invitar">Por invitar</button>
+      <button type="button" class="pill ${S.inactFiltro === 'todos' ? 'on' : ''}" data-act="inactFiltro" data-v="todos">Incluir recientes (${baseInact.length})</button>
+    </div>
+    <p class="note">"Por invitar" oculta a quienes contactaste en los últimos 15 días. Se recomienda empezar por <b>Frecuentes</b>.</p>`;
+
+  if (S.inactSeg !== 'todos') {
+    html += `<label class="field">Mensaje para ${editaUna ? 'clientes de 1 visita' : 'clientes frecuentes'} ({nombre} se cambia solo)
+      <textarea class="input" data-in="inactMsg" data-tipo="${editaUna ? 'una' : 'frec'}" rows="3">${esc(msgActual)}</textarea></label>
+      <button type="button" class="btn small ghost" data-act="inactMsgDefecto" data-tipo="${editaUna ? 'una' : 'frec'}">Restaurar mensaje sugerido</button>`;
+  } else {
+    html += '<p class="note">En "Todos", la app usa automáticamente un texto para frecuentes y otro para clientes de 1 visita. Elija un grupo arriba si desea editar el texto.</p>';
+  }
+
+  return html + '<div id="lista-inactivos" class="mt">' + listaInactivosHTML() + '</div>';
 }
 
 function tabFidelidad() {
@@ -2573,16 +2660,17 @@ function tabPromo() {
   }).join('');
 }
 
-function hojaConfigCrecer() {
+function hojaConfigCrecer(diasSugeridos) {
   const cfg = S.crecer.config;
-  S.cfgEdit = { dias: cfg.promoDias.slice() };
+  const dias = (diasSugeridos && !cfg.promoDias.length) ? diasSugeridos.slice() : cfg.promoDias.slice();
+  S.cfgEdit = { dias };
   abrirHoja(`<h3>Configurar</h3>
     <h2 class="section">Fidelidad</h2>
     <label class="field">Lavado gratis cada (visitas pagadas, 0 = apagado)<input class="input" id="cc-cada" inputmode="numeric" value="${cfg.fidelidadCada}"></label>
     <label class="field">Contar visitas desde<input class="input" id="cc-desde" type="date" value="${esc(cfg.fidelidadDesde)}"></label>
     <p class="note">Si eliges una fecha anterior, los clientes acumulan también sus visitas pasadas.</p>
     <h2 class="section">Promoción</h2>
-    <div class="pills" id="cc-dias">${DIAS_CORTOS.map((d, i) => `<button type="button" class="pill ${cfg.promoDias.includes(i) ? 'on' : ''}" data-act="ccDia" data-v="${i}">${d}</button>`).join('')}</div>
+    <div class="pills" id="cc-dias">${DIAS_CORTOS.map((d, i) => `<button type="button" class="pill ${dias.includes(i) ? 'on' : ''}" data-act="ccDia" data-v="${i}">${d}</button>`).join('')}</div>
     <label class="field">Descuento (%)<input class="input" id="cc-pct" inputmode="decimal" value="${cfg.promoPct}"></label>
     <h2 class="section">Clientes inactivos</h2>
     <label class="field">Días sin venir para considerarlo inactivo<input class="input" id="cc-inact" inputmode="numeric" value="${cfg.inactivoDias}"></label>
@@ -2595,6 +2683,11 @@ Object.assign(ACT, {
   recargarCrecer() { S.crecerError = ''; render(); cargarCrecer(); },
   inactDias(el) { S.inactDias = Number(el.dataset.v); render(); },
   inactFiltro(el) { S.inactFiltro = el.dataset.v; render(); },
+  inactSeg(el) { S.inactSeg = el.dataset.v; render(); },
+  inactMsgDefecto(el) {
+    if (el.dataset.tipo === 'una') S.inactMsgUna = null; else S.inactMsgFrec = null;
+    render();
+  },
   promoAud(el) { S.promoAud = el.dataset.v; render(); },
   promoMsgDefecto() { S.promoMsg = mensajePromoPorDefecto(); render(); },
   contactar(el) {
@@ -2606,6 +2699,7 @@ Object.assign(ACT, {
       .catch((e) => toast('No se pudo anotar el contacto: ' + e.message, true));
   },
   configCrecer() { hojaConfigCrecer(); },
+  configCrecerPromo() { hojaConfigCrecer([3, 4]); },
   ccDia(el) {
     const d = Number(el.dataset.v);
     const i = S.cfgEdit.dias.indexOf(d);
@@ -2623,6 +2717,8 @@ Object.assign(ACT, {
     await conEspera(el, async () => {
       S.crecer = await api('configCrecer', datos);
       S.promoMsg = null;
+      S.inactMsgFrec = null;
+      S.inactMsgUna = null;
       cerrarHoja();
       render();
       toast('Configuración guardada ✓');
@@ -2655,6 +2751,12 @@ Object.assign(ACT, {
 });
 
 INP.promoMsg = function (el) { S.promoMsg = el.value; };
+INP.inactMsg = function (el) {
+  if (el.dataset.tipo === 'una') S.inactMsgUna = el.value;
+  else S.inactMsgFrec = el.value;
+  const cont = document.getElementById('lista-inactivos');
+  if (cont && S.crecer) cont.innerHTML = listaInactivosHTML();
+};
 
 function precioConPromo(s) {
   const cfg = cfgCrecer();
