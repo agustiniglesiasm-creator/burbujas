@@ -4,7 +4,7 @@
  * Los datos viven en la hoja de Google; esta app guarda una copia local para
  * abrir al instante y se sincroniza con la API de Apps Script en segundo plano. */
 
-const APP_VERSION = '1.16.2';
+const APP_VERSION = '1.16.3';
 
 const K = {
   url: 'bur_api',
@@ -1091,17 +1091,17 @@ const ACT = {
       actualizarCliente(r.cliente);
       cerrarHoja();
       if (el.dataset.ctx === 'nueva') {
-        Object.assign(S.draft, { clienteId: r.cliente.ID, vehiculoId: r.vehiculoId || null, q: '' });
+        Object.assign(S.draft, { clienteId: r.cliente.ID, vehiculoId: r.vehiculoId || null, q: '', promo: promoHoy() });
         guardarBorrador();
       }
       render(); toast('Cliente guardado');
     });
   },
   elegirCliente(el) {
-    Object.assign(S.draft, { clienteId: Number(el.dataset.id), vehiculoId: null, q: '', premio: false, premioId: null, lotes: [], sel: {} });
+    Object.assign(S.draft, { clienteId: Number(el.dataset.id), vehiculoId: null, q: '', premio: false, premioId: null, promo: promoHoy(), lotes: [], sel: {} });
     guardarBorrador(); render(); window.scrollTo(0, 0);
   },
-  cambiarCliente() { Object.assign(S.draft, { clienteId: null, vehiculoId: null, premio: false, premioId: null, lotes: [], sel: {} }); guardarBorrador(); render(); },
+  cambiarCliente() { Object.assign(S.draft, { clienteId: null, vehiculoId: null, premio: false, premioId: null, promo: false, lotes: [], sel: {} }); guardarBorrador(); render(); },
   elegirVehiculo(el) { S.draft.vehiculoId = Number(el.dataset.id); guardarBorrador(); render(); },
   repetirUltimo() {
     const d = S.draft;
@@ -1218,7 +1218,7 @@ const ACT = {
   // Clientes
   verCliente(el) { hojaDetalleCliente(el.dataset.id); },
   ordenParaCliente(el) {
-    S.draft = Object.assign(borradorVacio(), { clienteId: Number(el.dataset.id) });
+    S.draft = Object.assign(borradorVacio(), { clienteId: Number(el.dataset.id), promo: promoHoy() });
     guardarBorrador(); cerrarHoja(); S.view = 'nueva'; render(); window.scrollTo(0, 0);
   },
 
@@ -3510,6 +3510,11 @@ function textoAvisoVarios(cliente, items, tasa) {
       ' — Cotización ' + it.r.numero + '\n' + lineas.join('\n') + '\nSubtotal: $' + it.r.totalUsd.toFixed(2);
   });
   const fid = cfgCrecer();
+  const conPromo = Boolean(fid && fid.promoPct > 0 && fid.promoDias.length && total > 0 &&
+    items.some((it) => /promoci[oó]n\s*[−-]\s*\d/i.test(it.orden.Notas || '')));
+  const lineaPromo = conPromo
+    ? '🏷️ Promoción del día: hoy cuenta con ' + fid.promoPct + ' % de descuento (ya incluido en este monto), vigente todos los ' + listaDias(fid.promoDias) + '.\n\n'
+    : '';
   const usoPremio = items.some((it) => /lavado gratis por fidelidad/i.test(it.orden.Notas || ''));
   const pagados = items.filter((it) => it.r.totalUsd > 0 && !it.r.esCortesia).length;
   let lineaFid = '';
@@ -3530,6 +3535,7 @@ function textoAvisoVarios(cliente, items, tasa) {
         '💳 Datos para Pago Móvil:\n* Banco: ' + cfg.Banco + '\n* Teléfono: ' + cfg.Telefono_Pago_Movil + '\n* RIF/Cédula: ' + cfg.Cedula_RIF + '\n\n' +
         'Nota: De realizar el pago en un día distinto a hoy, el monto en bolívares se actualizará según la tasa BCV vigente.\n\n'
       : 'Estos servicios han sido realizados como cortesía.\n\n') +
+    lineaPromo +
     lineaFid +
     '¡Agradecemos mucho su confianza! Lo esperamos en Autolavado Burbujas.';
 }
