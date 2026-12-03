@@ -4,7 +4,7 @@
  * Los datos viven en la hoja de Google; esta app guarda una copia local para
  * abrir al instante y se sincroniza con la API de Apps Script en segundo plano. */
 
-const APP_VERSION = '1.15.0';
+const APP_VERSION = '1.16.0';
 
 const K = {
   url: 'bur_api',
@@ -12,7 +12,6 @@ const K = {
   cache: 'bur_cache',
   draft: 'bur_borrador',
   recents: 'bur_recientes',
-  oldUrl: 'bur_app_anterior',
   fin: 'bur_fin',
   cola: 'bur_cola',
   apiVersion: 'bur_api_version',
@@ -667,6 +666,49 @@ function resultadosNuevaHTML() {
   return `<h2 class="section">${recientes.length ? 'Recientes' : 'Últimos registrados'}</h2>` + itemsClientes(lista, 'elegirCliente');
 }
 
+function esLavadoPrincipal(s) {
+  const n = String((s && s.Nombre) || '').trim();
+  return s && s.Tipo !== 'Producto' && /^lavado\b/i.test(n) && !/alfombra/i.test(n);
+}
+
+function ultimoServicioPara(clienteId, vehiculoId) {
+  const mapa = S.data && S.data.ultimos;
+  if (!mapa) return null;
+  const entry = (vehiculoId && mapa['v' + vehiculoId]) || mapa[String(clienteId)];
+  if (!entry || !Array.isArray(entry.s) || !entry.s.length) return null;
+  const cat = (S.data && S.data.catalogo) || [];
+  const servicios = entry.s
+    .map((id) => cat.find((x) => String(x.ID) === String(id)))
+    .filter(Boolean);
+  if (!servicios.length) return null;
+  return { vehiculoId: entry.v || null, servicios };
+}
+
+function bloqueRepetirHTML(c, libres) {
+  const d = S.draft;
+  if (Object.keys(d.sel).length > 0) return '';
+  const ult = ultimoServicioPara(c.ID, d.vehiculoId);
+  if (!ult) return '';
+  const vehSugerido = !d.vehiculoId && ult.vehiculoId
+    ? libres.find((v) => String(v.ID) === String(ult.vehiculoId))
+    : null;
+  const totalEst = r2(ult.servicios.reduce((s, x) => s + precioConPromo(x), 0));
+  const nombres = ult.servicios.map((s) => s.Nombre).join(' + ');
+  const vehTxt = vehSugerido ? [vehSugerido.Vehiculo, vehSugerido.Placa].filter(Boolean).join(' · ') : '';
+  return `<div class="card mt" style="border-color:var(--brand)"><div class="card-row"><div>
+      <div class="name">↻ Última visita</div>
+      <div class="meta">${esc(nombres)} · ${usd(totalEst)}${vehTxt ? '<br>' + esc(vehTxt) : ''}</div></div>
+      <button type="button" class="btn primary small" data-act="repetirUltimo">Repetir</button></div></div>`;
+}
+
+function tarjetaServicioHTML(s, d) {
+  const sel = d.sel[s.ID];
+  const precio = sel ? (sel.cortesia ? 'Cortesía' : usd(sel.precio)) : usd(s.Precio_USD);
+  return `<div class="svc ${sel ? 'on' : ''}" data-act="toggleSvc" data-id="${s.ID}" role="button" tabindex="0">
+    <div class="n">${esc(s.Nombre)}</div><div class="p">${precio}</div>
+    ${sel ? `<button type="button" class="edit" data-act="editarSvc" data-id="${s.ID}">editar</button>` : ''}</div>`;
+}
+
 function viewNueva() {
   const d = S.draft;
   const c = d.clienteId ? clientePorId(d.clienteId) : null;
@@ -698,13 +740,23 @@ function viewNueva() {
       ? (libres.length ? 'Toque el siguiente vehículo, o registre la orden si ya están todos.' : 'Ya agregó todos sus vehículos. Puede registrar, o tocar "+ Vehículo" si trajo otro.')
       : (vehiculos.length ? 'Toque el vehículo que trajo.' : 'Este cliente no tiene vehículos: agregue uno.')}</p>`);
 
-  html += '<h2 class="section">Servicios</h2><div class="svc-grid">' + (S.data.catalogo || []).map((s) => {
-    const sel = d.sel[s.ID];
-    const precio = sel ? (sel.cortesia ? 'Cortesía' : usd(sel.precio)) : usd(s.Precio_USD);
-    return `<div class="svc ${sel ? 'on' : ''}" data-act="toggleSvc" data-id="${s.ID}" role="button" tabindex="0">
-      <div class="n">${esc(s.Nombre)}</div><div class="p">${precio}</div>
-      ${sel ? `<button type="button" class="edit" data-act="editarSvc" data-id="${s.ID}">editar</button>` : ''}</div>`;
-  }).join('') + '</div>';
+  html += bloqueRepetirHTML(c, libres);
+
+  const cat = S.data.catalogo || [];
+  const lavados = cat.filter(esLavadoPrincipal);
+  const extras = cat.filter((s) => !esLavadoPrincipal(s));
+  const tieneLavado = lavados.some((s) => Boolean(d.sel[s.ID]));
+  const tieneExtra = extras.some((s) => Boolean(d.sel[s.ID]));
+
+  if (lavados.length) {
+    html += '<h2 class="section">Lavados</h2><div class="svc-grid">' +
+      lavados.map((s) => tarjetaServicioHTML(s, d)).join('') + '</div>';
+  }
+  if (extras.length) {
+    html += '<h2 class="section">Extras y adicionales</h2>' +
+      (tieneLavado && !tieneExtra ? '<p class="note" style="margin:0 0 8px">💡 ¿Ofreciste algún extra? (motor, pulitura, plásticos…)</p>' : '') +
+      '<div class="svc-grid">' + extras.map((s) => tarjetaServicioHTML(s, d)).join('') + '</div>';
+  }
 
   html += d.verNota || d.notas
     ? `<label class="field">Nota de la orden<textarea class="input" data-in="notaOrden" placeholder="Opcional">${esc(d.notas)}</textarea></label>`
@@ -816,7 +868,6 @@ function viewMas() {
   const u = S.data.usuario || {};
   const t = S.data.tasa || {};
   const cfg = S.data.config || {};
-  const old = ls.get(K.oldUrl);
   return topbar('Más') + `<main class="screen">
     <div class="card"><div class="name">${esc(u.nombre)}</div><div class="meta">${esc(u.rol)} · ${esc(nombreDispositivo())}</div></div>
 
@@ -836,8 +887,6 @@ function viewMas() {
       ${esDueno() ? '<button type="button" class="btn small" data-act="editarConfigPago">Editar</button>' : ''}</div></div>
 
     <h2 class="section">Opciones</h2>
-    ${old ? `<a class="list-item" href="${esc(old)}" target="_blank" rel="noopener"><span>Finanzas y resúmenes (app anterior)</span><span class="meta">↗</span></a>` : ''}
-    <button type="button" class="list-item" data-act="appAnterior"><span>${old ? 'Cambiar enlace de la app anterior' : 'Enlazar la app anterior (finanzas)'}</span><span class="meta">›</span></button>
     <button type="button" class="list-item" data-act="nav" data-v="cobranza"><span>Cobranza</span><span class="meta">›</span></button>
     ${esGerencia() ? '<button type="button" class="list-item" data-act="resumenDiario"><span>Resumen diario</span><span class="meta">›</span></button>' : ''}
     ${esGerencia() ? '<button type="button" class="list-item" data-act="resumenMensual"><span>Resumen mensual</span><span class="meta">›</span></button>' : ''}
@@ -1051,6 +1100,25 @@ const ACT = {
   },
   cambiarCliente() { Object.assign(S.draft, { clienteId: null, vehiculoId: null, premio: false, premioId: null, lotes: [], sel: {} }); guardarBorrador(); render(); },
   elegirVehiculo(el) { S.draft.vehiculoId = Number(el.dataset.id); guardarBorrador(); render(); },
+  repetirUltimo() {
+    const d = S.draft;
+    const c = clientePorId(d.clienteId);
+    if (!c) return;
+    const ult = ultimoServicioPara(c.ID, d.vehiculoId);
+    if (!ult) return;
+    if (!d.vehiculoId && ult.vehiculoId) {
+      const usados = lotesBorrador().map((l) => String(l.vehiculoId));
+      const libre = (c.Vehiculos || []).find((v) => String(v.ID) === String(ult.vehiculoId) && !usados.includes(String(v.ID)));
+      if (libre) d.vehiculoId = libre.ID;
+    }
+    ult.servicios.forEach((s) => {
+      d.sel[s.ID] = { precio: precioConPromo(s), cortesia: false };
+    });
+    aplicarPremioBorrador();
+    guardarBorrador();
+    render();
+    toast('Última visita cargada ✓');
+  },
   nuevoVehiculo(el) { hojaVehiculo(el.dataset.id); },
   async guardarVehiculo(el) {
     const datos = {
@@ -1111,6 +1179,12 @@ const ACT = {
       const notas = [d.notas, d.promo && cfg ? 'Promoción −' + cfg.promoPct + '%' : '', premio ? 'Lavado gratis por fidelidad' : '']
         .filter(Boolean).join(' · ');
       const v = c && (c.Vehiculos || []).find((x) => String(x.ID) === String(l.vehiculoId));
+      const idsSel = Object.keys(l.sel).map(Number).filter((n) => n > 0);
+      if (idsSel.length) {
+        const u = S.data.ultimos || (S.data.ultimos = {});
+        u[String(d.clienteId)] = { v: Number(l.vehiculoId) || null, s: idsSel };
+        if (l.vehiculoId) u['v' + l.vehiculoId] = { v: Number(l.vehiculoId), s: idsSel };
+      }
       const codigo = i ? d.codigo + 'v' + i : d.codigo;
       encolar({
         accion: 'crearOrden',
@@ -1131,6 +1205,7 @@ const ACT = {
       });
     });
     if (conPremio && S.data.crecer && S.data.crecer.progreso) S.data.crecer.progreso[String(d.clienteId)] = 0;
+    guardarCache();
     const rec = [d.clienteId].concat(ls.json(K.recents, []).filter((x) => String(x) !== String(d.clienteId))).slice(0, 8);
     ls.set(K.recents, JSON.stringify(rec));
     S.draft = borradorVacio(); guardarBorrador();
@@ -1188,13 +1263,6 @@ const ACT = {
       render();
       if (S.data.tasa.error) toast(S.data.tasa.error, true); else toast('Tasa automática reactivada ✓');
     });
-  },
-  appAnterior() {
-    const url = prompt('Pegue el enlace de la app anterior (la de Apps Script):', ls.get(K.oldUrl) || '');
-    if (url === null) return;
-    if (url.trim() && !/^https:\/\//.test(url.trim())) { toast('El enlace debe empezar con https://', true); return; }
-    if (url.trim()) ls.set(K.oldUrl, url.trim()); else ls.del(K.oldUrl);
-    render();
   },
   usuarios() { hojaUsuarios(); },
   async crearUsuario(el) {
