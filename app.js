@@ -4,7 +4,7 @@
  * Los datos viven en la hoja de Google; esta app guarda una copia local para
  * abrir al instante y se sincroniza con la API de Apps Script en segundo plano. */
 
-const APP_VERSION = '1.16.1';
+const APP_VERSION = '1.16.2';
 
 const K = {
   url: 'bur_api',
@@ -2420,14 +2420,14 @@ function listaDias(dias) {
 function textoPromoCorta() {
   const cfg = cfgCrecer();
   return cfg && cfg.promoDias.length && cfg.promoPct > 0
-    ? 'los ' + listaDias(cfg.promoDias) + ' tienen ' + cfg.promoPct + '% de descuento en todos nuestros servicios'
+    ? 'los ' + listaDias(cfg.promoDias) + ' tienen ' + cfg.promoPct + ' % de descuento en todos nuestros servicios'
     : '';
 }
 
 function mensajeInvitacionFrecPorDefecto() {
   const promo = textoPromoCorta();
   return 'Hola, Sr(a). {nombre}. Le saludamos de Autolavado Burbujas. Hace unos días no lo vemos por aquí y queremos invitarlo de nuevo.' +
-    (promo ? ' Le recordamos que ' + promo + '.' : '') +
+    (promo ? ' Ahora ' + promo + '.' : '') +
     ' Cuando guste, lo esperamos.';
 }
 
