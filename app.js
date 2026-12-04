@@ -4,7 +4,7 @@
  * Los datos viven en la hoja de Google; esta app guarda una copia local para
  * abrir al instante y se sincroniza con la API de Apps Script en segundo plano. */
 
-const APP_VERSION = '1.16.3';
+const APP_VERSION = '1.16.4';
 
 const K = {
   url: 'bur_api',
@@ -1936,7 +1936,11 @@ Object.assign(ACT, {
     const c = S.fin.corte;
     const extra = {};
     if (c) Object.assign(extra, { fecha: c.fecha, bancoBs: c.bancoBs ? fmtIn(c.bancoBs) : '', efectivoUsd: c.efectivoUsd ? fmtIn(c.efectivoUsd) : '' });
-    (S.fin.empleados || []).forEach((e) => { if (c && e.deudaUsd) extra['deuda_' + e.ID] = fmtIn(e.deudaUsd); });
+    // Prellenar solo las deudas del corte original (nunca las actuales, que incluyen préstamos posteriores).
+    (S.fin.empleados || []).forEach((e) => {
+      const dc = c && c.deudas && Number(c.deudas[String(e.ID)]);
+      if (dc > 0) extra['deuda_' + e.ID] = fmtIn(dc);
+    });
     nuevoForm('corte', extra);
   },
   hojaGasto() { nuevoForm('gasto', { categoria: 'Compra de insumos', monto: '', notas: '', persona: '' }); },
